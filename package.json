@@ -1,6 +1,6 @@
 {
   "name": "linkedin-content-validator",
-  "version": "0.0.0",
+  "version": "1.0.0",
   "private": true,
   "description": "Chrome extension that adds Community Notes-style AI-generation context cards to LinkedIn posts.",
   "type": "module",
@@ -9,7 +9,8 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test": "node --test",
-    "package": "node scripts/package.mjs"
+    "package": "node scripts/package.mjs",
+    "preflight": "node scripts/preflight.mjs"
   },
   "engines": {
     "node": ">=20"

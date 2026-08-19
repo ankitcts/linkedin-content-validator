@@ -87,3 +87,60 @@ export async function rateLimit(key, limit, windowSec) {
   e.v += 1;
   return { ok: e.v <= limit, remaining: Math.max(0, limit - e.v), limit };
 }
+
+/**
+ * Consume one unit of a *global* daily budget. This is the guard that keeps the
+ * deployment inside a provider's free tier: per-IP rate limits alone don't cap
+ * total spend, because any number of IPs can each stay under their own limit.
+ *
+ * Unlike rateLimit(), this fails CLOSED — if the store is unreachable we cannot
+ * know how much budget is left, and silently blowing through a free tier (or
+ * billing) is worse than degrading to the extension's local Stage-1 heuristic.
+ *
+ * @param {string} name  budget bucket, e.g. 'detect'
+ * @param {number} limit max calls per UTC day; <= 0 disables the cap
+ * @returns {Promise<{ ok: boolean, used: number, limit: number }>}
+ */
+export async function consumeBudget(name, limit) {
+  if (!Number.isFinite(limit) || limit <= 0) return { ok: true, used: 0, limit: 0 };
+
+  // UTC day so the window is stable regardless of which region serves the call.
+  const day = new Date().toISOString().slice(0, 10);
+  const key = `budget:${name}:${day}`;
+
+  if (useUpstash) {
+    try {
+      const used = await upstash(['incr', key]);
+      // 48h TTL: comfortably past the day boundary, self-cleaning.
+      if (used === 1) await upstash(['expire', key, '172800']);
+      return { ok: used <= limit, used, limit };
+    } catch {
+      return { ok: false, used: limit, limit };
+    }
+  }
+
+  const entry = mem.get(key);
+  const now = Date.now();
+  if (!entry || (entry.exp && entry.exp < now)) {
+    mem.set(key, { v: 1, exp: now + 172800 * 1000 });
+    return { ok: true, used: 1, limit };
+  }
+  entry.v += 1;
+  return { ok: entry.v <= limit, used: entry.v, limit };
+}
+
+/** Read a daily budget's current usage without consuming any. */
+export async function peekBudget(name) {
+  const day = new Date().toISOString().slice(0, 10);
+  const key = `budget:${name}:${day}`;
+  if (useUpstash) {
+    try {
+      const used = await upstash(['get', key]);
+      return Number(used) || 0;
+    } catch {
+      return -1; // unknown
+    }
+  }
+  const entry = mem.get(key);
+  return entry ? entry.v : 0;
+}

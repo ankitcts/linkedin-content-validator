@@ -30,6 +30,8 @@ jobs:
       - name: Test
         run: npm test
 
+      # package.mjs stamps the tag version into the staged manifest and runs the
+      # store preflight against it, so an invalid artifact can never be released.
       - name: Package extension
         env:
           VERSION: ${{ github.ref_name }}

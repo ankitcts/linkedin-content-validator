@@ -3,7 +3,7 @@
 > Session context file. Commit this at repo root so any collaborator (or AI assistant)
 > can pick up the project with full context.
 
-**Status:** MVP skeleton written · Last updated: 2026-07-14
+**Status:** Feature-complete; hardened for release · Last updated: 2026-08-19
 
 ---
 
@@ -144,7 +144,43 @@ not this extension — an extension-detection probe. Harmless; not ours to fix._
       to Vercel (Framework preset "Other", root dir `proxy`), add env vars,
       redeploy; see `proxy/README.md` (incl. detection alternatives to Pangram:
       GPTZero, Originality.ai, Sapling, Winston AI, Copyleaks, self-host).
-- [ ] Icons + Chrome Web Store listing assets
+- [x] Production hardening — done 2026-08:
+      - **Release integrity.** `scripts/version.mjs` maps git tags to Chrome-legal
+        manifest versions (`v1.2.0-rc.1` -> `1.2.0.1`); `scripts/package.mjs`
+        stamps it into a *staged* copy so `src/` is never dirtied, then runs
+        `scripts/preflight.mjs` against the staged build. Preflight blocks on
+        missing/mis-sized icons, placeholder versions, over-broad host
+        permissions, missing referenced files, and a missing privacy policy —
+        so a submission-invalid artifact cannot be released.
+      - **Cost + reliability (proxy).** Global per-UTC-day budget caps
+        (`consumeBudget`, fails closed) on top of per-IP rate limits; timeouts on
+        every upstream fetch; output-token caps and `thinkingBudget: 0` on the
+        cheap detect path; Gemini key moved from the `?key=` query string to the
+        `x-goog-api-key` header; `/api/health` now reports readiness per feature
+        plus budget usage and explicit warnings.
+      - **Extension correctness.** Stage-2 cache is namespaced (`lcv:v1:`),
+        TTL'd (7d) and size-bounded with oldest-first eviction and quota-error
+        recovery — it previously grew unbounded until `storage.local` writes
+        began throwing. CSS Custom Highlight `Range`s are capped and pruned
+        (they previously accumulated for the life of the tab). Scoring now waits
+        on the settings load, so a *disabled* extension no longer cards the
+        first screenful. MutationObserver scans only added subtrees instead of
+        the whole document every frame.
+      - **Security/privacy.** Custom backend URLs are https-validated in both the
+        options page and the service worker; BYO-key hosts moved to
+        `optional_host_permissions`, requested on opt-in; evidence URLs are
+        scheme-filtered before becoming links (`noopener noreferrer`).
+      - **Store collateral.** `PRIVACY.md`, `LICENSE` (MIT), and
+        `docs/STORE_LISTING.md` (listing copy, permission justifications, data
+        disclosures).
+- [ ] **Extension icons** — 16/32/48/128 PNGs in `src/assets/icons/`.
+      Manifest and packaging already reference them; `npm run preflight` is the
+      gate. This is the last hard blocker for submission.
+- [ ] **Key the production backend** — the live deployment currently reports
+      `providers: {gemini:false, huggingface:false, pangram:false}`, so Stage-2
+      and Stage-3 are unavailable for every user and all cards fall back to the
+      Stage-1 heuristic. Add `GEMINI_API_KEY` (+ ideally `HF_TOKEN` and Upstash)
+      in Vercel and redeploy; verify with `/api/health`.
 - [ ] v2 candidates: author-level reputation aggregation; X/Substack support;
       better/paid detection provider; shared server-side KV cache
 
@@ -155,4 +191,8 @@ not this extension — an extension-detection probe. Harmless; not ours to fix._
 - Min 40 words before scoring; short posts get no card
 - Cache by content hash; never re-bill the same text
 - Privacy: local-first; Stage-2 (auto) and Stage-3 (on-demand) send post text to
-  the hosted backend / provider — disclose in the listing + privacy policy
+  the hosted backend / provider — disclosed in `PRIVACY.md` and the listing
+- Cost: the deployment must stay inside a free tier by construction, not by
+  hope — per-IP limits cannot cap global spend, so the daily budget cap is the
+  real guard and it fails closed
+- Never ship an artifact that hasn't passed `npm run preflight`

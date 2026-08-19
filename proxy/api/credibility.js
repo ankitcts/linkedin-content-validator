@@ -4,7 +4,7 @@
 // Lower rate limit and shorter cache TTL than /detect since it's costlier.
 import { applyCors, clientIp, readBody } from '../lib/http.js';
 import { sha256 } from '../lib/hash.js';
-import { cacheGet, cacheSet, rateLimit } from '../lib/store.js';
+import { cacheGet, cacheSet, rateLimit, consumeBudget } from '../lib/store.js';
 import { runCredibility } from '../lib/credibility.js';
 
 export default async function handler(req, res) {
@@ -28,6 +28,17 @@ export default async function handler(req, res) {
   if (cached) {
     res.setHeader('X-Cache', 'HIT');
     return res.status(200).json(cached);
+  }
+
+  // Grounded fact-checks are the expensive path (search grounding + reasoning
+  // tokens), so this budget is deliberately far tighter than /detect's.
+  const budget = await consumeBudget(
+    'credibility',
+    Number(process.env.DAILY_BUDGET_CREDIBILITY || 200),
+  );
+  if (!budget.ok) {
+    res.setHeader('X-Budget-Exhausted', 'credibility');
+    return res.status(200).json({ unavailable: true, reason: 'daily-budget' });
   }
 
   const result = await runCredibility(text);

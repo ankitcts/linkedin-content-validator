@@ -34,3 +34,11 @@ jobs:
 
       - name: Test
         run: npm test
+
+      # Store-validity report. Advisory on PRs so an in-progress branch isn't
+      # blocked by collateral that lands separately (e.g. the icons), but the
+      # SAME check runs blocking inside `npm run package`, so a tag can never
+      # produce a submission-invalid artifact.
+      - name: Store preflight (advisory)
+        continue-on-error: true
+        run: npm run preflight

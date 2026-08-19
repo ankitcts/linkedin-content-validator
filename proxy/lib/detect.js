@@ -13,6 +13,10 @@
 //   RoBERTa/DeBERTa detector. See proxy/README.md for the trade-offs.
 import { callGemini } from './gemini.js';
 
+// Every upstream call is bounded: a hung provider must not consume the whole
+// 30s function budget and leave the extension card stuck on "Preliminary".
+const UPSTREAM_TIMEOUT_MS = Number(process.env.DETECT_TIMEOUT_MS || 15000);
+
 function clampScore(value) {
   const n = Number(value);
   if (!Number.isFinite(n)) return 0;
@@ -30,6 +34,7 @@ async function hfDetect(text) {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
       body: JSON.stringify({ inputs: text.slice(0, 4000), options: { wait_for_model: true } }),
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     });
   } catch {
     return null;
@@ -77,6 +82,7 @@ async function pangramDetect(text) {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
       body: JSON.stringify({ text: text.slice(0, 6000) }),
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     });
   } catch {
     return null;
@@ -118,7 +124,12 @@ async function geminiDetect(text) {
     'constructions, rule-of-three lists, and engagement-bait against specific, ' +
     'idiosyncratic, first-hand detail. Respond with ONLY minified JSON of this exact ' +
     'shape: {"ai_likelihood":0-100,"reason":"one short sentence"}';
-  const { text: out, error } = await callGemini({ system, user: text.slice(0, 4000) });
+  const { text: out, error } = await callGemini({
+    system,
+    user: text.slice(0, 4000),
+    maxOutputTokens: 256,
+    thinkingBudget: 0,
+  });
   if (error || !out) return null;
 
   let obj;

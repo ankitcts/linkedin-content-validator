@@ -66,7 +66,15 @@ export async function runCredibility(text) {
     text: out,
     grounding,
     error,
-  } = await callGemini({ system: SYSTEM, user, useSearch: true });
+  } = await callGemini({
+    system: SYSTEM,
+    user,
+    useSearch: true,
+    // Claim analysis genuinely benefits from reasoning, unlike the detection
+    // estimate — but it stays budgeted so one post can't run away with quota.
+    thinkingBudget: Number(process.env.CREDIBILITY_THINKING_BUDGET || 1024),
+    maxOutputTokens: 2048,
+  });
   if (error) return { unavailable: true, reason: error };
 
   const parsed = parseCredibility(out);
