@@ -27,15 +27,33 @@ jobs:
       - name: Lint
         run: npm run lint
 
+      # CI enforces formatting on every PR; without it here a tag could be cut
+      # from a commit that CI would have failed.
+      - name: Check formatting
+        run: npm run format:check
+
       - name: Test
         run: npm test
 
+      # package.mjs stamps the tag version into the staged manifest and runs the
+      # store preflight against it, so an invalid artifact can never be released.
       - name: Package extension
         env:
           VERSION: ${{ github.ref_name }}
         run: npm run package
 
+      # A tag carrying a prerelease suffix maps to a 4-component version that
+      # Chrome ranks ABOVE its final release, so its archive must never reach the
+      # Web Store. Publishing it as a GitHub prerelease keeps it out of "Latest"
+      # and labels it for anyone browsing releases.
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release create "${{ github.ref_name }}" dist/*.zip --generate-notes
+          TAG: ${{ github.ref_name }}
+        run: |
+          PRERELEASE=""
+          if node -e "import('./scripts/version.mjs').then(m=>process.exit(m.isReleaseCandidate(process.env.TAG)?0:1))"; then
+            PRERELEASE="--prerelease"
+            echo "::notice::$TAG is a prerelease. Its archive must NOT be uploaded to the Chrome Web Store."
+          fi
+          gh release create "$TAG" dist/*.zip --generate-notes $PRERELEASE

@@ -115,13 +115,16 @@ export async function analyzeCredibility(text) {
 
   try {
     const { url, options } = LLM_PROVIDER.buildRequest(messages, apiKey, model);
-    const res = await fetch(url, options);
+    const res = await fetch(url, { ...options, signal: AbortSignal.timeout(28000) });
     if (!res.ok) return { unavailable: true, reason: `http-${res.status}` };
     const raw = await res.json();
     const parsed = parseCredibility(LLM_PROVIDER.parseContent(raw));
     if (!parsed) return { unavailable: true, reason: 'parse' };
     return { ...parsed, evidence };
-  } catch {
-    return { unavailable: true, reason: 'network' };
+  } catch (err) {
+    return {
+      unavailable: true,
+      reason: err && err.name === 'TimeoutError' ? 'timeout' : 'network',
+    };
   }
 }

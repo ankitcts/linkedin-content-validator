@@ -212,6 +212,12 @@ globalThis.LCV = globalThis.LCV || {};
 .lcv-cred__claim[data-status='disputed'] .lcv-cred__status { background: var(--ai-bg); color: var(--ai-fg); }
 .lcv-cred__note { display: block; margin-top: 2px; color: var(--muted); }
 .lcv-cred__disclaimer { margin: 10px 0 0; font-size: 12px; color: var(--faint); }
+.lcv-cred__sources { margin: 10px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
+.lcv-cred__sources-title { margin: 12px 0 0; font-size: 12px; font-weight: 600; color: var(--muted); }
+.lcv-cred__source { font-size: 12px; line-height: 1.45; }
+.lcv-cred__source a { color: var(--accent); text-decoration: none; overflow-wrap: anywhere; }
+.lcv-cred__source a:hover, .lcv-cred__source a:focus-visible { text-decoration: underline; }
+.lcv-cred__source-host { color: var(--faint); margin-left: 4px; }
 `;
 
   function clamp(value, min, max) {
@@ -224,6 +230,30 @@ globalThis.LCV = globalThis.LCV || {};
     if (className) node.className = className;
     if (text != null) node.textContent = text;
     return node;
+  }
+
+  /**
+   * Build an anchor for a model-supplied source URL, or null if the URL isn't a
+   * plain http(s) link. The evidence list is the one place untrusted, remote
+   * strings become a clickable href, so the scheme check happens HERE rather
+   * than being assumed upstream — javascript:/data: must never survive it.
+   */
+  function externalLink(rawUrl, label) {
+    let parsed;
+    try {
+      parsed = new URL(String(rawUrl));
+    } catch {
+      return null;
+    }
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+
+    const anchor = document.createElement('a');
+    anchor.href = parsed.href;
+    anchor.target = '_blank';
+    // noopener/noreferrer: the opened tab must not get a handle on this page.
+    anchor.rel = 'noopener noreferrer';
+    anchor.textContent = String(label || parsed.hostname);
+    return anchor;
   }
 
   // SVG helper (built via createElementNS, never innerHTML, to respect any
@@ -408,13 +438,26 @@ globalThis.LCV = globalThis.LCV || {};
       return;
     }
     if (phase !== 'done' || !data) {
+      // Each reason maps to a DIFFERENT user action, so they must not collapse
+      // into one generic message — telling someone to add a token when the
+      // hosted backend is simply rate-limited sends them down the wrong path.
       const reason = (data && data.reason) || '';
+      const MESSAGES = {
+        'no-token': 'Add a Hugging Face token in Settings, or re-enable the cloud backend.',
+        'no-key': 'Fact-checking isn’t configured on the backend yet. Try again later.',
+        'no-provider': 'Fact-checking isn’t configured on the backend yet. Try again later.',
+        'daily-budget': 'Daily fact-check limit reached. This resets at midnight UTC.',
+        quota: 'The fact-checking service is over its quota right now. Try again later.',
+        timeout: 'The fact-check took too long. Try again.',
+        network: 'Couldn’t reach the fact-checking service. Check your connection.',
+        parse: 'The model returned an unreadable result. Try again.',
+        empty: 'There isn’t enough text in this post to fact-check.',
+      };
       const msg =
-        reason === 'no-token'
-          ? 'Add a Hugging Face token in Options to enable fact-checking.'
-          : reason === 'parse'
-            ? 'The model returned an unreadable result. Try again.'
-            : 'Couldn’t complete the credibility check.';
+        MESSAGES[reason] ||
+        (/^http-429$/.test(reason)
+          ? 'Too many requests right now. Try again in a minute.'
+          : 'Couldn’t complete the credibility check.');
       factBody.append(el('p', 'lcv-cred__msg', msg));
       return;
     }
@@ -442,6 +485,31 @@ globalThis.LCV = globalThis.LCV || {};
         item.append(el('span', 'lcv-cred__status', STATUS_LABEL[c.status] || 'Unverified'));
         item.append(el('span', 'lcv-cred__text', String(c.claim || '')));
         if (c.note) item.append(el('span', 'lcv-cred__note', String(c.note)));
+        list.append(item);
+      });
+      factBody.append(list);
+    }
+
+    // Sources are the whole point of a Community Notes-style card: a verdict the
+    // reader can't trace back to anything is just another opaque score.
+    const evidence = Array.isArray(data.evidence) ? data.evidence : [];
+    const links = [];
+    for (const source of evidence.slice(0, 6)) {
+      if (!source) continue;
+      const anchor = externalLink(source.url, source.title || source.url);
+      if (anchor) links.push(anchor);
+    }
+    if (links.length) {
+      factBody.append(el('p', 'lcv-cred__sources-title', 'Sources checked'));
+      const list = el('ul', 'lcv-cred__sources');
+      links.forEach((anchor) => {
+        const item = el('li', 'lcv-cred__source');
+        item.append(anchor);
+        try {
+          item.append(el('span', 'lcv-cred__source-host', new URL(anchor.href).hostname));
+        } catch {
+          // href already validated; hostname is cosmetic.
+        }
         list.append(item);
       });
       factBody.append(list);

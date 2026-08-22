@@ -10,7 +10,7 @@ import { sha256 } from './hash.js';
 import { getCached, setCached } from './cache.js';
 import { PROVIDER, mapResponse, NEUTRAL_RESULT } from './providers.js';
 import { analyzeCredibility } from './credibility.js';
-import { getBackendUrl } from './backend.js';
+import { getBackendUrl, DETECT_TIMEOUT } from './backend.js';
 
 /**
  * Read the active provider's API key from chrome.storage.local. Returns '' when
@@ -69,7 +69,12 @@ async function deepCheck(text) {
   try {
     const apiKey = PROVIDER.apiKeyStorageKey ? await readApiKey(PROVIDER) : '';
     const { url, options } = PROVIDER.buildRequest(text, apiKey, backendUrl);
-    const response = await fetch(url, options);
+    // Bound the provider call: without this a hung upstream leaves the card on
+    // "Preliminary" forever and holds the sendResponse channel open.
+    const response = await fetch(url, {
+      ...options,
+      signal: AbortSignal.timeout(DETECT_TIMEOUT),
+    });
     if (!response.ok) {
       return { ...NEUTRAL_RESULT, unavailable: true };
     }

@@ -13,6 +13,24 @@
 //   RoBERTa/DeBERTa detector. See proxy/README.md for the trade-offs.
 import { callGemini } from './gemini.js';
 
+// Every upstream call is bounded, but a PER-CALL bound is not enough: providers
+// are tried in sequence, so their timeouts ADD. Three providers at 15s+15s+20s
+// is 50s against a 30s function ceiling — the platform kills the request and the
+// caller gets a 504 instead of a clean `unavailable`. Worse, the extension gives
+// up on detect at 12s (src/service-worker/backend.js), so anything past that is
+// work nobody is waiting for.
+//
+// So there are two bounds: each call gets at most UPSTREAM_TIMEOUT_MS, and the
+// whole cascade gets at most TOTAL_BUDGET_MS. Each provider receives whichever
+// is smaller, and once the total is spent the remaining providers are skipped.
+const UPSTREAM_TIMEOUT_MS = Number(process.env.DETECT_TIMEOUT_MS || 8000);
+const TOTAL_BUDGET_MS = Number(process.env.DETECT_TOTAL_BUDGET_MS || 10000);
+
+/** Milliseconds a provider may use, given a wall-clock deadline. 0 = no time left. */
+function remainingMs(deadline) {
+  return Math.max(0, Math.min(UPSTREAM_TIMEOUT_MS, deadline - Date.now()));
+}
+
 function clampScore(value) {
   const n = Number(value);
   if (!Number.isFinite(n)) return 0;
@@ -20,7 +38,7 @@ function clampScore(value) {
 }
 
 // --- Hugging Face open detector --------------------------------------------
-async function hfDetect(text) {
+async function hfDetect(text, timeoutMs) {
   const token = process.env.HF_TOKEN || '';
   if (!token) return null;
   const model = process.env.HF_DETECT_MODEL || 'fakespot-ai/roberta-base-ai-text-detection-v1';
@@ -30,6 +48,7 @@ async function hfDetect(text) {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
       body: JSON.stringify({ inputs: text.slice(0, 4000), options: { wait_for_model: true } }),
+      signal: AbortSignal.timeout(timeoutMs),
     });
   } catch {
     return null;
@@ -67,7 +86,7 @@ async function hfDetect(text) {
 }
 
 // --- Pangram (paid) ---------------------------------------------------------
-async function pangramDetect(text) {
+async function pangramDetect(text, timeoutMs) {
   const key = process.env.PANGRAM_API_KEY || '';
   if (!key) return null;
   const endpoint = process.env.PANGRAM_ENDPOINT || 'https://text.api.pangram.com/v1/predict';
@@ -77,6 +96,7 @@ async function pangramDetect(text) {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
       body: JSON.stringify({ text: text.slice(0, 6000) }),
+      signal: AbortSignal.timeout(timeoutMs),
     });
   } catch {
     return null;
@@ -111,14 +131,20 @@ async function pangramDetect(text) {
 // --- Gemini heuristic estimate ---------------------------------------------
 // Not a purpose-built detector, but lets the hosted backend produce a signal
 // with only the Gemini key set. Clearly labelled as a heuristic estimate.
-async function geminiDetect(text) {
+async function geminiDetect(text, timeoutMs) {
   const system =
     'You are an AI-generated-text detector for short social-media (LinkedIn) posts. ' +
     'Weigh generic corporate phrasing, uniform sentence rhythm, "it\'s not X, it\'s Y" ' +
     'constructions, rule-of-three lists, and engagement-bait against specific, ' +
     'idiosyncratic, first-hand detail. Respond with ONLY minified JSON of this exact ' +
     'shape: {"ai_likelihood":0-100,"reason":"one short sentence"}';
-  const { text: out, error } = await callGemini({ system, user: text.slice(0, 4000) });
+  const { text: out, error } = await callGemini({
+    system,
+    user: text.slice(0, 4000),
+    maxOutputTokens: 256,
+    thinkingBudget: 0,
+    timeoutMs,
+  });
   if (error || !out) return null;
 
   let obj;
@@ -152,17 +178,22 @@ async function geminiDetect(text) {
 export async function runDetect(text) {
   const clean = String(text || '').trim();
   if (!clean) return null;
-  if (process.env.PANGRAM_API_KEY) {
-    const r = await pangramDetect(clean);
-    if (r) return r;
-  }
-  if (process.env.HF_TOKEN) {
-    const r = await hfDetect(clean);
-    if (r) return r;
-  }
-  if (process.env.GEMINI_API_KEY) {
-    const r = await geminiDetect(clean);
-    if (r) return r;
+
+  const deadline = Date.now() + TOTAL_BUDGET_MS;
+  const chain = [
+    [process.env.PANGRAM_API_KEY, pangramDetect],
+    [process.env.HF_TOKEN, hfDetect],
+    [process.env.GEMINI_API_KEY, geminiDetect],
+  ];
+
+  for (const [configured, provider] of chain) {
+    if (!configured) continue;
+    const budget = remainingMs(deadline);
+    // Out of wall-clock: stop rather than start a call that can only time out
+    // after the caller has already given up.
+    if (budget <= 0) return null;
+    const result = await provider(clean, budget);
+    if (result) return result;
   }
   return null;
 }

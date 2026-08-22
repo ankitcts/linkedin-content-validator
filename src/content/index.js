@@ -17,9 +17,19 @@ globalThis.LCV = globalThis.LCV || {};
   if (LCV.__initialized) return;
   LCV.__initialized = true;
 
-  // One-line heartbeat so it's obvious in the console whether the content script
-  // loaded (distinct from LinkedIn's own noise; grep the console for "[LCV]").
-  console.info('[LCV] Authenticity Notes: content script active');
+  // Diagnostics are opt-in: a shipped extension must not add noise to every
+  // LinkedIn page. Enable with `localStorage.setItem('LCV_DEBUG', '1')` (or the
+  // storage flag) and reload — the heartbeat then confirms the script loaded.
+  let debug = false;
+  try {
+    debug = localStorage.getItem('LCV_DEBUG') === '1';
+  } catch {
+    // localStorage can be blocked; debug simply stays off.
+  }
+  const log = (...args) => {
+    if (debug) console.info('[LCV]', ...args);
+  };
+  log('Authenticity Notes: content script active');
 
   const SELECTORS = LCV.SELECTORS;
   const MIN_WORDS = LCV.MIN_WORDS || 40;
@@ -56,14 +66,28 @@ globalThis.LCV = globalThis.LCV || {};
   const observed = new WeakSet();
   const handled = new WeakSet();
 
+  // Settings load asynchronously, but IntersectionObserver callbacks can fire
+  // first — so gate scoring on this promise. Without it, a user who has DISABLED
+  // the extension still gets the first screenful of posts carded.
+  const settingsReady = chrome.storage.sync
+    .get(DEFAULTS)
+    .then((stored) => {
+      Object.assign(settings, stored);
+      applyThemeToAll(resolveTheme());
+    })
+    .catch(() => {
+      // Storage unavailable; the built-in defaults already apply.
+    });
+
   const io = new IntersectionObserver(
     (entries) => {
       for (const entry of entries) {
         if (!entry.isIntersecting) continue;
         io.unobserve(entry.target);
-        if (settings.enabled && settings.scanMode === 'auto') {
-          processPost(entry.target);
-        }
+        const target = entry.target;
+        settingsReady.then(() => {
+          if (settings.enabled && settings.scanMode === 'auto') processPost(target);
+        });
       }
     },
     { rootMargin: '200px' },
@@ -116,7 +140,7 @@ globalThis.LCV = globalThis.LCV || {};
 
     const host = LCV.renderCard(result, { state: 'preliminary', theme: resolveTheme() });
     anchor.insertAdjacentElement('afterend', host);
-    console.debug('[LCV] card injected — score', result.score);
+    log('card injected — score', result.score);
 
     // On-demand Stage-3 credibility check when the user clicks "Check facts".
     host.addEventListener('lcv-factcheck', () => requestCredibility(text, host));
@@ -192,6 +216,32 @@ globalThis.LCV = globalThis.LCV || {};
   const HIGHLIGHT_NAME = 'lcv-ai-flag';
   let highlight = null;
 
+  // Ranges added to the Highlight registry are held by it indefinitely, and each
+  // one pins the text node it covers. On an infinite feed that is an unbounded
+  // leak: scroll long enough and the registry holds thousands of Ranges over DOM
+  // LinkedIn has already discarded. We keep an insertion-ordered list and evict
+  // oldest-first, plus drop any Range whose node has since detached.
+  const activeRanges = [];
+  const MAX_ACTIVE_RANGES = 500;
+  // One post can't monopolise the budget by repeating a flagged phrase.
+  const MAX_RANGES_PER_POST = 40;
+
+  function trimHighlights(hl) {
+    // Cheap first pass: discard Ranges whose container left the document.
+    for (let i = activeRanges.length - 1; i >= 0; i--) {
+      const range = activeRanges[i];
+      const node = range.startContainer;
+      if (!node || !node.isConnected) {
+        hl.delete(range);
+        activeRanges.splice(i, 1);
+      }
+    }
+    // Still over budget: evict oldest-first.
+    while (activeRanges.length > MAX_ACTIVE_RANGES) {
+      hl.delete(activeRanges.shift());
+    }
+  }
+
   function highlightSupported() {
     return (
       typeof CSS !== 'undefined' &&
@@ -227,7 +277,8 @@ globalThis.LCV = globalThis.LCV || {};
 
     const hl = ensureHighlight();
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    let added = 0;
+    outer: for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       const hay = node.nodeValue;
       if (!hay) continue;
       for (const needle of needles) {
@@ -237,10 +288,13 @@ globalThis.LCV = globalThis.LCV || {};
           range.setStart(node, idx);
           range.setEnd(node, idx + needle.length);
           hl.add(range);
+          activeRanges.push(range);
+          if (++added >= MAX_RANGES_PER_POST) break outer;
           idx = hay.indexOf(needle, idx + needle.length);
         }
       }
     }
+    if (added) trimHighlights(hl);
   }
 
   // Registers any not-yet-observed post text elements with the
@@ -261,14 +315,37 @@ globalThis.LCV = globalThis.LCV || {};
   }
 
   // Debounced MutationObserver: LinkedIn injects posts continuously as the feed
-  // renders and paginates. Coalesce bursts into one registration pass per frame.
+  // renders and paginates. Coalesce bursts into one registration pass per frame,
+  // and scan only the subtrees that were actually added — a full-document
+  // querySelectorAll on every animation frame is real scroll jank on a long feed.
   let scheduled = false;
-  function scheduleRegister() {
+  let pendingRoots = [];
+  let lastFullScan = 0;
+  const FULL_SCAN_INTERVAL_MS = 2000;
+
+  function scheduleRegister(records) {
+    for (const record of records) {
+      for (const node of record.addedNodes) {
+        if (node.nodeType === 1) pendingRoots.push(node);
+      }
+    }
     if (scheduled) return;
     scheduled = true;
     requestAnimationFrame(() => {
       scheduled = false;
-      registerPosts(document);
+      const roots = pendingRoots;
+      pendingRoots = [];
+      for (const root of roots) {
+        if (root.isConnected) registerPosts(root);
+      }
+      // Safety net for posts that appear without a matching addedNodes record
+      // (in-place re-render, attribute-driven reveal). Rate-limited, so it costs
+      // one document scan every couple of seconds rather than one per frame.
+      const now = Date.now();
+      if (now - lastFullScan > FULL_SCAN_INTERVAL_MS) {
+        lastFullScan = now;
+        registerPosts(document);
+      }
     });
   }
 
@@ -301,11 +378,6 @@ globalThis.LCV = globalThis.LCV || {};
   } catch {
     // matchMedia unavailable; explicit theme still works.
   }
-
-  chrome.storage.sync.get(DEFAULTS).then((stored) => {
-    Object.assign(settings, stored);
-    applyThemeToAll(resolveTheme());
-  });
 
   // Catch posts already in the DOM at load (script runs at document_idle).
   registerPosts(document);

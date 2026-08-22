@@ -27,19 +27,25 @@ export async function searchEvidence(text, limit = 3) {
     `${WIKI_ENDPOINT}?action=query&list=search&format=json&origin=*` +
     `&srlimit=${limit}&srsearch=${encodeURIComponent(query)}`;
   try {
-    const res = await fetch(url);
+    const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
     if (!res.ok) return [];
     const data = await res.json();
     const hits = data && data.query && Array.isArray(data.query.search) ? data.query.search : [];
-    return hits.slice(0, limit).map((h) => ({
-      title: String(h.title || ''),
-      // Wikipedia snippets contain <span> highlight markup — strip it.
-      snippet: String(h.snippet || '')
-        .replace(/<[^>]+>/g, '')
-        .replace(/&quot;/g, '"')
-        .replace(/&amp;/g, '&')
-        .trim(),
-    }));
+    return hits.slice(0, limit).map((h) => {
+      const title = String(h.title || '');
+      return {
+        title,
+        // The card renders evidence as links; without a url the BYO-key fallback
+        // would show a sources-free result while the hosted path shows sources.
+        url: `https://en.wikipedia.org/wiki/${encodeURIComponent(title.replace(/ /g, '_'))}`,
+        // Wikipedia snippets contain <span> highlight markup — strip it.
+        snippet: String(h.snippet || '')
+          .replace(/<[^>]+>/g, '')
+          .replace(/&quot;/g, '"')
+          .replace(/&amp;/g, '&')
+          .trim(),
+      };
+    });
   } catch {
     return [];
   }
