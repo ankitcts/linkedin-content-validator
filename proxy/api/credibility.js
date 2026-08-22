@@ -4,7 +4,7 @@
 // Lower rate limit and shorter cache TTL than /detect since it's costlier.
 import { applyCors, clientIp, readBody } from '../lib/http.js';
 import { sha256 } from '../lib/hash.js';
-import { cacheGet, cacheSet, rateLimit, consumeBudget } from '../lib/store.js';
+import { cacheGet, cacheSet, rateLimit, consumeBudget, refundBudget } from '../lib/store.js';
 import { runCredibility } from '../lib/credibility.js';
 
 export default async function handler(req, res) {
@@ -23,7 +23,9 @@ export default async function handler(req, res) {
   if (!text) return res.status(400).json({ error: 'missing-text' });
   if (text.length > 8000) return res.status(413).json({ error: 'text-too-long' });
 
-  const cacheKey = `cred:${await sha256(text)}`;
+  // Model-scoped, so swapping GEMINI_MODEL doesn't serve the old model's verdicts.
+  const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+  const cacheKey = `cred:${model}:${await sha256(text)}`;
   const cached = await cacheGet(cacheKey);
   if (cached) {
     res.setHeader('X-Cache', 'HIT');
@@ -42,8 +44,11 @@ export default async function handler(req, res) {
   }
 
   const result = await runCredibility(text);
-  // Only cache genuine results (never cache a transient "unavailable").
-  if (!result.unavailable) {
+  // Only cache genuine results (never cache a transient "unavailable"), and
+  // return the budget unit when nothing was actually spent upstream.
+  if (result.unavailable) {
+    await refundBudget('credibility');
+  } else {
     await cacheSet(cacheKey, result, Number(process.env.CACHE_TTL_CREDIBILITY || 21600));
     res.setHeader('X-Cache', 'MISS');
   }

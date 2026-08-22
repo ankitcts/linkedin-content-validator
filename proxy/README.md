@@ -78,7 +78,7 @@ All are drop-in REST APIs — add a branch in `lib/detect.js` and its key:
 
 | Provider          | Notes |
 | ----------------- | ----- |
-| **Hugging Face** (built in) | Free open RoBERTa/DeBERTa detector; imperfect on short marketing copy, but no per-call cost. |
+| **Hugging Face** (built in) | Open RoBERTa/DeBERTa detector; imperfect on short marketing copy. Free accounts get a small monthly inference credit, not unlimited use — verify current terms before relying on it at volume. |
 | **GPTZero**       | Highest-accuracy commercial API; sentence-level scores; ~$179/mo dev tier. |
 | **Originality.ai**| Content-team focused; AI + plagiarism; ~$12.95/mo entry, metered API. |
 | **Sapling**       | Sentence-level + overall score; generous free tier; Pro ~$25/mo. |

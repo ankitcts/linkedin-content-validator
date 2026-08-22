@@ -19,7 +19,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { toChromeVersion } from './version.mjs';
+import { toChromeVersion, isReleaseCandidate } from './version.mjs';
 
 const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 const rawVersion = process.env.VERSION ?? pkg.version;
@@ -54,13 +54,53 @@ writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
 console.log(`[package] Stamped manifest version ${version} (from "${rawVersion}").`);
 
 // Validate the staged artifact — never ship something the store will reject.
-execFileSync(process.execPath, ['scripts/preflight.mjs', '--dir', buildDir], { stdio: 'inherit' });
+// preflight prints its own actionable errors; surfacing execFileSync's stack
+// trace on top of them buries the part the reader needs.
+try {
+  execFileSync(process.execPath, ['scripts/preflight.mjs', '--dir', buildDir], {
+    stdio: 'inherit',
+  });
+} catch {
+  console.error('[package] Preflight failed — see the errors above. No archive written.');
+  process.exit(1);
+}
+
+// Strip files that belong in the repo but not in a user's browser: developer
+// docs, OS cruft, and stray placeholders. They inflate the package and invite
+// review questions about files with no runtime purpose.
+for (const junk of ['assets/icons/README.md']) {
+  rmSync(join(buildDir, junk), { force: true });
+}
+for (const cruft of execFileSync('find', [
+  buildDir,
+  '-name',
+  '.DS_Store',
+  '-o',
+  '-name',
+  '.gitkeep',
+])
+  .toString()
+  .split('\n')
+  .filter(Boolean)) {
+  rmSync(cruft, { force: true });
+}
 
 rmSync(outFile, { force: true });
 // Zip the *contents* of the staged dir so manifest.json sits at the archive root.
-execFileSync('zip', ['-r', '-q', join(process.cwd(), outFile), '.', '-x', '.gitkeep'], {
+execFileSync('zip', ['-r', '-q', join(process.cwd(), outFile), '.'], {
   cwd: buildDir,
   stdio: 'inherit',
 });
 
+// Remove the staging dir so `gh release create dist/*.zip` can't pick up stale
+// artifacts from an earlier run, and the tree is left clean.
+rmSync(buildDir, { recursive: true, force: true });
+
 console.log(`[package] Wrote ${outFile}`);
+if (isReleaseCandidate(rawVersion)) {
+  console.log(
+    `[package] "${rawVersion}" is a PRERELEASE. Chrome sorts ${version} ABOVE its final ` +
+      `release — do NOT upload this archive to the Chrome Web Store, or the final release ` +
+      `is permanently blocked. Preview/testing only.`,
+  );
+}

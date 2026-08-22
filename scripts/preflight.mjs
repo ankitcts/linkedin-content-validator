@@ -36,9 +36,10 @@ if (manifest.manifest_version !== 3) {
   fail('manifest_version must be 3 — MV2 is no longer accepted by the Web Store.');
 }
 
-// Chrome truncates the store tile at 45 chars and the description at 132.
-if (!manifest.name || manifest.name.length > 45) {
-  fail(`manifest.name must be 1-45 characters (got ${manifest.name ? manifest.name.length : 0}).`);
+// The name limit rose from 45 to 75 characters in Feb 2024; the description
+// cap is still 132.
+if (!manifest.name || manifest.name.length > 75) {
+  fail(`manifest.name must be 1-75 characters (got ${manifest.name ? manifest.name.length : 0}).`);
 }
 if (!manifest.description || manifest.description.length > 132) {
   fail(
@@ -98,12 +99,24 @@ for (const size of REQUIRED_ICONS) {
 
 // --- permissions ------------------------------------------------------------
 // Broad host wildcards trigger manual review and are the most common cause of
-// a multi-week review delay.
+// a multi-week review delay. Google's minimum-permissions guidance names
+// `permissions`, `optional_permissions` AND `host_permissions` explicitly, so
+// an optional broad pattern is not invisible to review — it just isn't fatal,
+// because it is only ever granted after an explicit user action.
 for (const host of manifest.host_permissions || []) {
   if (/^https?:\/\/\*\//.test(host) || host === '<all_urls>') {
     fail(`host_permissions entry "${host}" matches every site — scope it to a specific origin.`);
   } else if (/\/\/\*\.[^/]+\.\w+\//.test(host) && !host.includes('linkedin.com')) {
     warn(`host_permissions entry "${host}" is a subdomain wildcard — reviewers often query these.`);
+  }
+}
+for (const host of manifest.optional_host_permissions || []) {
+  if (/^https?:\/\/\*\//.test(host) || host === '<all_urls>') {
+    warn(
+      `optional_host_permissions includes "${host}". Optional and user-granted, so it is ` +
+        `allowed — but it is a documented closer-examination trigger. Keep the written ` +
+        `justification in docs/STORE_LISTING.md ready to paste.`,
+    );
   }
 }
 

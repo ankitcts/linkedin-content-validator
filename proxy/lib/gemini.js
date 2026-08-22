@@ -20,6 +20,8 @@ const TIMEOUT_MS = Number(process.env.GEMINI_TIMEOUT_MS || 20000);
  * @param {boolean} [p.useSearch]     enable Google Search grounding
  * @param {number}  [p.maxOutputTokens]
  * @param {number}  [p.thinkingBudget] 0 disables thinking (cheapest/fastest)
+ * @param {number}  [p.timeoutMs]     overrides the default; callers in a provider
+ *                                    cascade pass their remaining wall-clock
  * @returns {Promise<{ text?: string, grounding?: object|null, error?: string }>}
  */
 export async function callGemini({
@@ -28,7 +30,9 @@ export async function callGemini({
   useSearch = false,
   maxOutputTokens = 1024,
   thinkingBudget = 0,
+  timeoutMs,
 }) {
+  const timeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : TIMEOUT_MS;
   const key = process.env.GEMINI_API_KEY || '';
   if (!key) return { error: 'no-key' };
 
@@ -57,7 +61,7 @@ export async function callGemini({
         'x-goog-api-key': key,
       },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeout),
     });
   } catch (err) {
     // TimeoutError is distinct from a network failure: it tells the operator the

@@ -70,8 +70,11 @@ export async function cacheSet(key, value, ttlSec) {
 export async function rateLimit(key, limit, windowSec) {
   if (useUpstash) {
     try {
+      // SET..EX..NX creates the key WITH its TTL in one command, so a counter can
+      // never end up persistent. The previous INCR-then-EXPIRE pair could lose
+      // the EXPIRE to a failed round trip and rate-limit that IP forever.
+      await upstash(['set', key, '0', 'ex', String(windowSec), 'nx']);
       const count = await upstash(['incr', key]);
-      if (count === 1) await upstash(['expire', key, String(windowSec)]);
       return { ok: count <= limit, remaining: Math.max(0, limit - count), limit };
     } catch {
       return { ok: true, remaining: limit, limit };
@@ -110,9 +113,10 @@ export async function consumeBudget(name, limit) {
 
   if (useUpstash) {
     try {
+      // 48h TTL: comfortably past the day boundary, self-cleaning. Created with
+      // the TTL attached so a lost EXPIRE can't leak the key forever.
+      await upstash(['set', key, '0', 'ex', '172800', 'nx']);
       const used = await upstash(['incr', key]);
-      // 48h TTL: comfortably past the day boundary, self-cleaning.
-      if (used === 1) await upstash(['expire', key, '172800']);
       return { ok: used <= limit, used, limit };
     } catch {
       return { ok: false, used: limit, limit };
@@ -127,6 +131,38 @@ export async function consumeBudget(name, limit) {
   }
   entry.v += 1;
   return { ok: entry.v <= limit, used: entry.v, limit };
+}
+
+/**
+ * Return one unconsumed unit to a daily budget.
+ *
+ * consumeBudget() has to run BEFORE the upstream call — checking without
+ * consuming would let concurrent requests all pass the same check and overshoot
+ * the cap. The cost of that ordering is that a request which then fails has
+ * already spent its unit. Without a refund, a provider outage burns the entire
+ * day's budget on requests that returned nothing, turning a transient upstream
+ * blip into a full-day self-inflicted outage.
+ *
+ * Best-effort and floored at zero; never throws.
+ * @param {string} name budget bucket, e.g. 'detect'
+ */
+export async function refundBudget(name) {
+  const day = new Date().toISOString().slice(0, 10);
+  const key = `budget:${name}:${day}`;
+
+  if (useUpstash) {
+    try {
+      const used = await upstash(['decr', key]);
+      // A decr below zero would let later failures mint free budget.
+      if (Number(used) < 0) await upstash(['set', key, '0', 'keepttl']);
+    } catch {
+      // Losing a refund is safe: it only makes the cap slightly conservative.
+    }
+    return;
+  }
+
+  const entry = mem.get(key);
+  if (entry && entry.v > 0) entry.v -= 1;
 }
 
 /** Read a daily budget's current usage without consuming any. */

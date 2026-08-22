@@ -3,20 +3,45 @@
 // sorts below the release it precedes.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { toChromeVersion, isReleaseCandidate, assertChromeVersion } from '../scripts/version.mjs';
+import {
+  toChromeVersion,
+  isReleaseCandidate,
+  assertChromeVersion,
+  compareChromeVersions,
+} from '../scripts/version.mjs';
 
 test('strips the v prefix from a release tag', () => {
   assert.equal(toChromeVersion('v1.2.0'), '1.2.0');
   assert.equal(toChromeVersion('1.2.0'), '1.2.0');
 });
 
-test('maps an RC suffix to a 4th component so RCs order below the release', () => {
+test('maps an RC suffix to a 4th component', () => {
   assert.equal(toChromeVersion('v1.2.0-rc.1'), '1.2.0.1');
   assert.equal(toChromeVersion('v1.2.0-rc.12'), '1.2.0.12');
-  // Chrome compares component-wise: 1.2.0.1 < 1.2.0.12 < 1.2.0 is FALSE —
-  // a 4-component version is greater than its 3-component prefix, so the final
-  // release must bump the core version, which the release flow already does.
-  assert.ok(toChromeVersion('v1.2.0-rc.2') > toChromeVersion('v1.2.0-rc.1'));
+});
+
+// This test previously asserted the OPPOSITE of the truth, and did so with a
+// string comparison that only happened to pass for single-digit RCs. Both are
+// pinned correctly here, because the consequence is expensive: uploading an RC
+// to the Web Store permanently blocks its own final release.
+test('an RC sorts ABOVE its final release — so RC builds must never be uploaded', () => {
+  assert.equal(compareChromeVersions('1.2.0', '1.2.0.0'), 0, 'a missing component is zero');
+  assert.ok(
+    compareChromeVersions(toChromeVersion('v1.2.0-rc.1'), toChromeVersion('v1.2.0')) > 0,
+    'rc.1 outranks the final release it precedes',
+  );
+});
+
+test('RCs are monotonic past nine, where a string compare would fail', () => {
+  assert.ok(compareChromeVersions('1.2.0.10', '1.2.0.9') > 0);
+  assert.ok('1.2.0.10' < '1.2.0.9', 'demonstrates why lexical comparison is wrong here');
+  const ordered = ['v1.2.0-rc.1', 'v1.2.0-rc.2', 'v1.2.0-rc.9', 'v1.2.0-rc.10', 'v1.2.0-rc.11'];
+  for (let i = 1; i < ordered.length; i++) {
+    assert.ok(
+      compareChromeVersions(toChromeVersion(ordered[i]), toChromeVersion(ordered[i - 1])) > 0,
+      `${ordered[i]} must outrank ${ordered[i - 1]}`,
+    );
+  }
 });
 
 test('pads short cores before appending the RC component', () => {
@@ -31,10 +56,21 @@ test('rejects versions Chrome would refuse', () => {
   assert.throws(() => toChromeVersion('v1.2.0-beta'), /no trailing number/);
 });
 
-test('identifies release candidates', () => {
+test('identifies every prerelease, not just -rc', () => {
   assert.ok(isReleaseCandidate('v1.2.0-rc.1'));
   assert.ok(isReleaseCandidate('v1.2.0-rc1'));
+  // -beta.3 also maps to a 4-component version that outranks the final, so it
+  // must be classified as a prerelease too. It previously was not.
+  assert.ok(isReleaseCandidate('v1.2.0-beta.3'));
   assert.ok(!isReleaseCandidate('v1.2.0'));
+  assert.ok(!isReleaseCandidate('1.2.0'));
+});
+
+test('rejects all-zero versions, which Chrome refuses', () => {
+  for (const zero of ['0', '0.0', '0.0.0', '0.0.0.0']) {
+    assert.throws(() => assertChromeVersion(zero), /all zeros/, `${zero} must be rejected`);
+  }
+  assert.equal(assertChromeVersion('0.0.1'), '0.0.1', 'a non-zero component is fine');
 });
 
 // The tag grammar and the manifest grammar are deliberately different widths:
